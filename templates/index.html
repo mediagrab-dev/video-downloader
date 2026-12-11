@@ -120,6 +120,7 @@
     padding:6px 11px; border-radius:99px;
   }
 
+  {% if not hosted %}
   details.cookies summary{
     list-style:none; cursor:pointer; margin:0; color:#b9c6d8; font-size:14px;
     display:flex; align-items:center; justify-content:space-between;
@@ -137,6 +138,7 @@
   select:focus, textarea:focus{outline:none; border-color:var(--accent)}
   .switch{display:flex; align-items:center; gap:10px; font-size:14px; color:#c8d4e4}
   .switch input{width:20px; height:20px; accent-color:var(--accent)}
+  {% endif %}
   .hidden{display:none !important}
   .foot{text-align:center; color:#4f5d70; font-size:11.5px; padding-top:2px}
   .foot a{color:#6b7c93}
@@ -199,6 +201,7 @@
     </ul>
   </section>
 
+  {% if not hosted %}
   <details class="card cookies" id="cookies-card">
     <summary>الفيديو محتاج تسجيل دخول؟</summary>
     <div class="cookie-body">
@@ -215,13 +218,9 @@
         </select>
         <p style="margin-top:8px">سجّل دخول على الموقع في نفس المتصفح الأول. لو ظهر خطأ في الكوكيز، اقفل المتصفح وجرّب تاني.</p>
       </div>
-      <div id="cookie-hosted" class="hidden">
-        <p>لو الفيديو محتاج تسجيل دخول، حط محتوى ملف <b>cookies.txt</b> بتاع حسابك هنا (بيستخدم للطلب ده بس وبيتمسح بعديها).</p>
-        <textarea id="cookies-text" placeholder="# Netscape HTTP Cookie File&#10;.instagram.com	TRUE	/	TRUE	...	...	..." spellcheck="false"></textarea>
-        <p>تقدر تصدّر الملف من إضافة زي “Get cookies.txt LOCALLY” في متصفحك. الكوكيز دي زي كلمة السر، متشاركهاش مع حد.</p>
-      </div>
     </div>
   </details>
+  {% endif %}
 
   <footer class="foot"><span id="ver"></span></footer>
 </main>
@@ -234,8 +233,8 @@
         metaEl = $('meta'), qualities = $('qualities'), dlBtn = $('dl'),
         prog = $('prog'), fill = $('fill'), pct = $('pct'), pspeed = $('pspeed'),
         peta = $('peta'), pstage = $('pstage'), done = $('done'), save = $('save'),
-        dinfo = $('dinfo'), useCookies = $('use-cookies'), browserSel = $('browser'),
-        cookieText = $('cookies-text'), ph = $('ph'), phLabel = $('ph-label'),
+        dinfo = $('dinfo'), ph = $('ph'), phLabel = $('ph-label'),
+        {% if not hosted %}useLocalCookies = $('use-cookies'), browserSel = $('browser'),{% endif %}
         media = document.querySelector('.media'), dname = $('dname');
 
   const st = { info:null, quality:null, jobId:null, timer:null, hosted:false, ttl:15 };
@@ -265,21 +264,19 @@
       const h = await (await fetch('/api/health')).json();
       st.hosted = !!h.hosted; st.ttl = h.file_ttl_minutes || 15;
       $('ver').textContent = 'yt-dlp ' + h.yt_dlp + (h.hosted ? ' · نسخة الأونلاين' : ' · نسخة محلية');
-      $('cookie-local').classList.toggle('hidden', st.hosted);
-      $('cookie-hosted').classList.toggle('hidden', !st.hosted);
       if(!h.ffmpeg) showAlert('تنبيه: ffmpeg مش متسطب على السيرفر، دمج الصوت مع الصورة ممكن يفشل.', 'info');
     }catch(e){}
   }
 
-  function cookiePayload(){
-    const out = {};
-    if(st.hosted){
-      const t = cookieText.value.trim();
-      if(t) out.cookies = t;
-    } else if(useCookies.checked){
-      out.cookies_browser = browserSel.value;
-    }
-    return out;
+  function payloadExtras(){
+    {% if hosted %}
+    // النسخة الأونلاين مش بتضيف أي بيانات من المستخدم للطلب.
+    return {};
+    {% else %}
+    // النسخة المحلية بس: السيرفر يقرا الكوكيز من المتصفح اللي على نفس الجهاز.
+    if(!useLocalCookies || !browserSel) return {};
+    return useLocalCookies.checked ? { cookies_browser: browserSel.value } : {};
+    {% endif %}
   }
 
   async function resolve(){
@@ -291,7 +288,7 @@
     try{
       const r = await fetch('/api/info', {
         method:'POST', headers:{'Content-Type':'application/json'},
-        body: JSON.stringify(Object.assign({url:u}, cookiePayload()))
+        body: JSON.stringify(Object.assign({url:u}, payloadExtras()))
       });
       const data = await r.json().catch(()=>({}));
       if(!r.ok || data.error){ showAlert(data.error || 'حصل خطأ، جرّب تاني.'); result.classList.add('hidden'); return; }
@@ -370,7 +367,7 @@
     try{
       const r = await fetch('/api/download', {
         method:'POST', headers:{'Content-Type':'application/json'},
-        body: JSON.stringify(Object.assign({url: st.info.url, quality: st.quality, title: st.info.title}, cookiePayload()))
+        body: JSON.stringify(Object.assign({url: st.info.url, quality: st.quality, title: st.info.title}, payloadExtras()))
       });
       const data = await r.json().catch(()=>({}));
       if(!r.ok || data.error){ throw new Error(data.error || 'حصل خطأ، جرّب تاني.'); }

@@ -63,6 +63,58 @@ active_lock = threading.Lock()
 hits: dict[tuple[str, str], deque] = {}
 hits_lock = threading.Lock()
 
+# ------------------------------------------------- hosted cookie firewall ---
+# The hosted copy is public and has no login of its own, so session cookies are
+# never accepted there: they are account credentials. Any request that carries
+# cookie data is refused before it reaches a route, and the payload is neither
+# stored, logged nor echoed back. The local Windows copy may still read cookies
+# from the user's own browser (they never leave that machine).
+COOKIE_REJECT_MESSAGE = (
+    "التطبيق ده مش بيستقبل كوكيز. الكوكيز دي بيانات تسجيل دخول لحسابك ومش بتتبعت هنا خالص. "
+    "لو الفيديو محتاج تسجيل دخول، نزّله من نسخة اللابتوب."
+)
+COOKIE_FILE_MARKERS = ("netscape http cookie file", "# http cookie file")
+
+
+def looks_like_cookie_text(value) -> bool:
+    """True for a pasted cookies.txt body (Netscape format), whatever field it came in."""
+    if not isinstance(value, str) or not value.strip():
+        return False
+    text = value[:MAX_COOKIE_BYTES + 4096]
+    low = text.lower()
+    if any(marker in low for marker in COOKIE_FILE_MARKERS):
+        return True
+    for line in text.splitlines()[:60]:
+        parts = line.split("\t")
+        if len(parts) >= 6 and parts[1].strip().upper() in ("TRUE", "FALSE"):
+            return True
+    return False
+
+
+def request_carries_cookies() -> bool:
+    """True when a request tries to hand us cookie data at all."""
+    for key in request.args:
+        if "cookie" in key.lower():
+            return True
+    data = request.get_json(silent=True)
+    if isinstance(data, dict):
+        for key, value in data.items():
+            if "cookie" in str(key).lower() or looks_like_cookie_text(value):
+                return True
+    if request.form:
+        for key, value in request.form.items():
+            if "cookie" in str(key).lower() or looks_like_cookie_text(value):
+                return True
+    raw = request.get_data(cache=True, as_text=True) or ""
+    return looks_like_cookie_text(raw)
+
+
+@app.before_request
+def reject_cookies_when_hosted():
+    if HOSTED and request_carries_cookies():
+        return jsonify(error=COOKIE_REJECT_MESSAGE), 400
+    return None
+
 
 def find_ffmpeg() -> tuple[str | None, str]:
     """Return (binary path, where it came from).
@@ -165,7 +217,7 @@ def build_opts(cookies_browser: str | None = None, cookiefile: str | None = None
         opts["ffmpeg_location"] = FFMPEG_PATH
     if cookies_browser:
         opts["cookiesfrombrowser"] = (cookies_browser,)
-    if cookiefile:
+    if cookiefile and not HOSTED:
         opts["cookiefile"] = cookiefile
     if extra:
         opts.update(extra)
@@ -176,8 +228,11 @@ def friendly_error(exc: Exception, browser: str | None = None) -> str:
     msg = re.sub(r"^ERROR:\s*", "", str(exc)).strip()
     low = msg.lower()
     if "sign in to confirm" in low or "not a bot" in low:
+        if HOSTED:
+            return ("الموقع طالب تأكيد إنك مش بوت، وده مش بيعدّي من النسخة الأونلاين. "
+                    "نزّل الفيديو من نسخة اللابتوب.")
         return ("الموقع طالب تأكيد إنك مش بوت. جرّب من تاني بعد شوية، أو استخدم كوكيز "
-                "حسابك، أو نزّل الفيديو من نسخة اللابتوب.")
+                "حسابك من المتصفح، أو نزّل الفيديو من نسخة اللابتوب.")
     if "larger than max-filesize" in low or "max-filesize" in low or "too large" in low:
         return f"الفيديو أكبر من الحد المسموح ({MAX_FILE_MB} ميجا). جرّب جودة أقل أو الصوت فقط."
     if "failed to decrypt" in low or "dpapi" in low or "keyring" in low:
@@ -189,8 +244,11 @@ def friendly_error(exc: Exception, browser: str | None = None) -> str:
         return "مش لاقي كوكيز المتصفح ده. افتحه، سجّل دخول على الموقع، وبعدين جرّب تاني."
     if "login" in low or "logged-in" in low or "authentication" in low or "cookies" in low \
             or "rate-limit" in low or "empty media response" in low:
-        return ("الفيديو ده محتاج تسجيل دخول. لو عندك حساب، حط كوكيز حسابك من قسم "
-                "\"محتاج تسجيل دخول؟\" تحت، أو نزّله من نسخة اللابتوب.")
+        if HOSTED:
+            return ("الفيديو ده محتاج تسجيل دخول، والنسخة الأونلاين مش بتاخد كوكيز حسابك. "
+                    "نزّله من نسخة اللابتوب.")
+        return ("الفيديو ده محتاج تسجيل دخول. علّم على \"اقرا الكوكيز من المتصفح\" تحت، "
+                "أو نزّله من نسخة اللابتوب.")
     if "private" in low:
         return "الفيديو خاص (Private). الحسابات الخاصة مش بتتحمّل."
     if "unsupported url" in low:
@@ -235,7 +293,7 @@ def sweeper() -> None:
 # ------------------------------------------------------------------- routes ---
 @app.get("/")
 def index():
-    return render_template("index.html")
+    return render_template("index.html", hosted=HOSTED)
 
 
 @app.get("/api/health")
@@ -243,6 +301,7 @@ def api_health():
     return jsonify(
         ok=True,
         hosted=HOSTED,
+        accepts_cookies=not HOSTED,
         ffmpeg=bool(FFMPEG_PATH),
         ffmpeg_source=FFMPEG_SOURCE,
         ffmpeg_path=FFMPEG_PATH,
@@ -282,7 +341,7 @@ def api_info():
     data = request.get_json(silent=True) or {}
     url = normalize_url(data.get("url", ""))
     browser = None if HOSTED else normalize_browser(data.get("cookies_browser"))
-    cookiefile, cerr = cookie_file_from(data.get("cookies"))
+    cookiefile, cerr = (None, None) if HOSTED else cookie_file_from(data.get("cookies"))
     if cerr:
         return jsonify(error=cerr), 400
     if not url:
@@ -452,7 +511,7 @@ def api_download():
     if not url:
         return jsonify(error="حط لينك الفيديو الأول."), 400
 
-    cookiefile, cerr = cookie_file_from(data.get("cookies"))
+    cookiefile, cerr = (None, None) if HOSTED else cookie_file_from(data.get("cookies"))
     if cerr:
         return jsonify(error=cerr), 400
 
