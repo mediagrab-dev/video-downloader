@@ -1,0 +1,24 @@
+# Render Blueprint - native Python runtime, no Docker build needed.
+# render.com > New + > Blueprint > pick this repo > Apply.
+services:
+  - type: web
+    name: video-downloader
+    runtime: python
+    plan: free
+    region: frankfurt
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn --workers 1 --threads 8 --timeout 600 --bind 0.0.0.0:$PORT app:app
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      # Render's default is Python 3.14; pin 3.13 so the pinned packages install cleanly.
+      - key: PYTHON_VERSION
+        value: "3.13.5"
+      - key: HOSTED
+        value: "1"
+      - key: MAX_CONCURRENT_DOWNLOADS
+        value: "2"
+      - key: MAX_FILE_MB
+        value: "400"
+      - key: FILE_TTL_SECONDS
+        value: "900"
